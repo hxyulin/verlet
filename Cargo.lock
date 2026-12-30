@@ -1896,6 +1896,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
 
 [[package]]
+name = "futures-timer"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af43fadb8a98512d547e37b4e92e0ced13e205c061b87b4623eff01d918d6968"
+dependencies = [
+ "gloo-timers",
+ "send_wrapper",
+]
+
+[[package]]
 name = "futures-util"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1989,6 +1999,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 dependencies = [
  "stable_deref_trait",
+]
+
+[[package]]
+name = "gloo-timers"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4460540da666acdb5722b2a62ac47d18f627fcfc0c728d04dc7226b3f6d40a7"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -4198,18 +4220,18 @@ dependencies = [
 
 [[package]]
 name = "rxui"
-version = "0.3.0-rc.1"
+version = "0.3.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49f7e7720a44aba28fc01d248f8ca92d6df674f7e9fcda8d403df2d4b18dcf02"
+checksum = "f7822162e05e7844a7d5f9664253b4f66b7c2ae6f96d38051667357bb7b1bd2f"
 dependencies = [
  "rxui-core",
 ]
 
 [[package]]
 name = "rxui-core"
-version = "0.3.0-rc.1"
+version = "0.3.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4afb3d510c879d394d2d1b3c2c50b6412cf798846b0c86b33daace8acf4f195d"
+checksum = "660d0b17c495ef804031dc73e0c299c8b7ede1e5ca6f62fd07248e54c80eba3d"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4218,6 +4240,7 @@ dependencies = [
  "block2 0.6.2",
  "bytemuck",
  "draglet",
+ "futures-timer",
  "kurbo",
  "log",
  "lyon_tessellation",
@@ -4257,9 +4280,9 @@ dependencies = [
 
 [[package]]
 name = "rxui-text"
-version = "0.3.0-rc.1"
+version = "0.3.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0aa8350babc11633e220cf4af36c603c259be40453775d78d40a8bff1a31833"
+checksum = "e4d4a97c28df7c9e38cc41b61a65d00adf90b087d05a53860f75b7e59c3e545e"
 dependencies = [
  "fontdb",
  "harfrust",
@@ -4347,6 +4370,12 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "send_wrapper"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
@@ -5989,7 +6018,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

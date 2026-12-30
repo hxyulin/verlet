@@ -11,7 +11,6 @@ use rxui::{
     controls::{segmented, slider},
     theme as C,
 };
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{
     compact_button, dot, heading, ink, line, mono, panel, quiet, row_button, small, toggle,
 };
@@ -93,7 +92,7 @@ impl Desk {
         }
         ui.part(|d, ui| {
             if let Some(p) = d.replay_file() {
-                let playing = p.playing(Instant::now());
+                let playing = p.shown_playing();
                 if playing {
                     ui.control(ui.entity().downgrade(), |_, ui| ui.on_mount(tick));
                 }
@@ -239,7 +238,8 @@ impl Playback {
                     compact_button(ui, if playing { "Pause" } else { "Play" })
                         .key("play")
                         .width(76.)
-                        .primary_unless(duration == 0)
+                        .primary()
+                        .disabled(duration == 0)
                         .on_click(|d, cx| {
                             d.playback().toggle(Instant::now());
                             cx.notify();
@@ -355,10 +355,20 @@ mod tests {
         let mut ui = rxui::TestUi::new(replay("tasks-and-watches.mcap"), [1280., 780.]);
         ui.click(Find::key("play"));
         let position = |ui: &rxui::TestUi<Desk>| ui.read(|d| d.media.files[0].playhead());
+        let chart = |ui: &mut rxui::TestUi<Desk>| {
+            let [x, y, w, h] = ui.find(Find::key("chart-1")).rect.map(|n| n as u32);
+            let picture = ui.picture(1.);
+            (y..y + h)
+                .flat_map(|y| (x..x + w).map(move |x| [x, y]))
+                .map(|at| picture.pixel(at))
+                .collect::<Vec<_>>()
+        };
         let start = position(&ui);
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        let before = chart(&mut ui);
+        std::thread::sleep(std::time::Duration::from_millis(50));
         ui.advance(std::time::Duration::from_millis(20));
         assert!(position(&ui) > start);
+        assert!(chart(&mut ui) != before, "chart did not move");
         ui.click(Find::key("play"));
         let paused = position(&ui);
         ui.advance(std::time::Duration::from_millis(40));

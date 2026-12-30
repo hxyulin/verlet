@@ -15,7 +15,6 @@ pub struct Workbench(Rc<Mounted>);
 struct Mounted {
     _app: WebApp,
     root: rxui::Entity<Desk>,
-    wake: rxui::Sender<()>,
     _worker: rxui::Task,
     updating: std::cell::Cell<bool>,
 }
@@ -58,7 +57,7 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
     }
     let root = rxui::Entity::new(desk);
     let app = page
-        .rendering(rxui::Rendering::Gpu)
+        .require_backend(rxui::web::WebBackend::WebGpu)
         .themes(view::themes())
         .theme_mode(appearance.unwrap_or(ThemeMode::HighContrast))
         .mount({
@@ -66,12 +65,11 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
             move || root
         })
         .await
-        .map_err(|e| e.to_string())?;
-    if !app.is_gpu() {
-        return Err("WebGPU unavailable".into());
-    }
-    let (sender, worker) = root.update(|_, cx| {
-        let sender = cx.sender(|_, (), _| {});
+        .map_err(|e| match e {
+            rxui::web::WebError::BackendUnavailable(..) => "WebGPU unavailable".to_owned(),
+            other => other.to_string(),
+        })?;
+    let worker = root.update(|_, cx| {
         let work = cx.sender(move |desk, (), cx| {
             desk.woken(cx);
             if let Some(error) = failures.borrow_mut().pop() {
@@ -79,7 +77,7 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
                 cx.notify();
             }
         });
-        let worker = cx.spawn_local(
+        cx.spawn_local(
             async move {
                 loop {
                     wake.notified().await;
@@ -89,13 +87,11 @@ pub async fn mount(canvas: &str, fonts: Vec<Vec<u8>>, host: Host) -> Result<Work
                 }
             },
             |_, _, _| {},
-        );
-        (sender, worker)
+        )
     });
     let bench = Workbench(Rc::new(Mounted {
         _app: app,
         root,
-        wake: sender,
         _worker: worker,
         updating: Default::default(),
     }));
@@ -120,10 +116,7 @@ impl Workbench {
             r
         });
         self.0.updating.set(false);
-        match self.0.wake.send(()) {
-            Ok(()) | Err(rxui::SendError::Full(())) => Ok(result),
-            Err(rxui::SendError::Closed(())) => Err("Workbench closed".into()),
-        }
+        Ok(result)
     }
 
     /// Watch the session of the gateway that the page connects to. The gateway

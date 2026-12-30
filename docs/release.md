@@ -6,7 +6,7 @@ Crates.io source builds use upstream probe-rs 0.32.0. GitHub archives and
 Git checkout builds use the [patched driver](probe-rs.md#driver-source)
 to reduce USB round trips on CMSIS-DAP probes.
 
-The desktop, web viewer and shared UI use RXUI 0.2.0 from crates.io.
+The desktop, web viewer and shared UI use RXUI 0.3.0-rc.2 from crates.io.
 The firmware SDK and CLI have no RXUI dependency.
 
 ## Desktop downloads

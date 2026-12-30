@@ -14,25 +14,11 @@ pub use native::*;
 #[cfg(not(target_family = "wasm"))]
 mod native {
     use rxui::{Cx, Task};
-    use std::{cell::Cell, rc::Rc};
     pub type DialogError = String;
     type ApplicationError = String;
     type DialogResult<T> = Result<T, DialogError>;
     type DesktopResult = DialogResult<()>;
-    // Dropping an in-flight request invalidates its eventual OS reply.
-    pub struct DialogTask(Option<Rc<Cell<bool>>>);
-    impl DialogTask {
-        pub fn detach(mut self) {
-            self.0.take();
-        }
-    }
-    impl Drop for DialogTask {
-        fn drop(&mut self) {
-            if let Some(flag) = &self.0 {
-                flag.set(true);
-            }
-        }
-    }
+    pub type DialogTask = Task;
     pub enum CloseResponse {
         Close,
         KeepOpen,
@@ -121,15 +107,10 @@ mod native {
         dialog: FileDialog,
         done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Cx<'_, T>) + 'static,
     ) -> Result<DialogTask, ApplicationError> {
-        let cancelled = Rc::new(Cell::new(false));
-        let task = DialogTask(Some(cancelled.clone()));
-        cx.pick_file(dialog, move |app, path, cx| {
-            if !cancelled.get() {
-                done(app, Ok(path), cx);
-                cx.notify();
-            }
-        });
-        Ok(task)
+        Ok(cx.try_pick_file(dialog, move |app, result, cx| {
+            done(app, result.map_err(|error| error.to_string()), cx);
+            cx.notify();
+        }))
     }
 
     pub fn pick_folder<T: 'static>(
@@ -137,15 +118,10 @@ mod native {
         dialog: FileDialog,
         done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Cx<'_, T>) + 'static,
     ) -> Result<DialogTask, ApplicationError> {
-        let cancelled = Rc::new(Cell::new(false));
-        let task = DialogTask(Some(cancelled.clone()));
-        cx.pick_folder(dialog, move |app, path, cx| {
-            if !cancelled.get() {
-                done(app, Ok(path), cx);
-                cx.notify();
-            }
-        });
-        Ok(task)
+        Ok(cx.try_pick_folder(dialog, move |app, result, cx| {
+            done(app, result.map_err(|error| error.to_string()), cx);
+            cx.notify();
+        }))
     }
 
     pub fn save_file<T: 'static>(
@@ -153,15 +129,10 @@ mod native {
         dialog: FileDialog,
         done: impl FnOnce(&mut T, DialogResult<Option<PathBuf>>, &mut Cx<'_, T>) + 'static,
     ) -> Result<DialogTask, ApplicationError> {
-        let cancelled = Rc::new(Cell::new(false));
-        let task = DialogTask(Some(cancelled.clone()));
-        cx.save_file(dialog, move |app, path, cx| {
-            if !cancelled.get() {
-                done(app, Ok(path), cx);
-                cx.notify();
-            }
-        });
-        Ok(task)
+        Ok(cx.try_save_file(dialog, move |app, result, cx| {
+            done(app, result.map_err(|error| error.to_string()), cx);
+            cx.notify();
+        }))
     }
 
     pub fn open_url<T: 'static>(
@@ -169,10 +140,8 @@ mod native {
         url: String,
         done: impl FnOnce(&mut T, DesktopResult, &mut Cx<'_, T>) + 'static,
     ) -> Result<Task, ApplicationError> {
-        cx.open_url(&url);
-        // rc.1 reports dispatch only. No OS completion follows.
-        Ok(cx.spawn_local(async {}, |app, _, cx| {
-            done(app, Ok(()), cx);
+        Ok(cx.try_open_url(&url, move |app, result, cx| {
+            done(app, result.map_err(|error| error.to_string()), cx);
             cx.notify();
         }))
     }
@@ -182,10 +151,8 @@ mod native {
         path: PathBuf,
         done: impl FnOnce(&mut T, DesktopResult, &mut Cx<'_, T>) + 'static,
     ) -> Result<Task, ApplicationError> {
-        cx.reveal_file(path);
-        // rc.1 reports dispatch only. No OS completion follows.
-        Ok(cx.spawn_local(async {}, |app, _, cx| {
-            done(app, Ok(()), cx);
+        Ok(cx.try_reveal_file(path, move |app, result, cx| {
+            done(app, result.map_err(|error| error.to_string()), cx);
             cx.notify();
         }))
     }
@@ -193,5 +160,61 @@ mod native {
     pub fn request_quit<T: 'static>(cx: &mut Cx<'_, T>) -> Result<(), ApplicationError> {
         cx.request_quit();
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod migration {
+    use super::*;
+    use rxui::{TestUi, Ui, View};
+
+    #[derive(Default)]
+    struct Host(Vec<String>);
+    impl View for Host {
+        fn build(&self, _: &mut Ui<'_, Self>) {}
+    }
+
+    #[test]
+    fn file_callbacks_separate_failure_cancel_and_dropped_reply() {
+        let mut ui = TestUi::new(Host::default(), [300., 200.]);
+        let request = |ui: &mut TestUi<Host>| {
+            ui.update(|_, cx| {
+                pick_file(cx, FileDialog::new(), |host, result, _| {
+                    host.0.push(match result {
+                        Ok(Some(path)) => path.display().to_string(),
+                        Ok(None) => "cancel".into(),
+                        Err(reason) => reason,
+                    });
+                })
+                .unwrap()
+            })
+        };
+        request(&mut ui).detach();
+        ui.fail_file_dialog(std::io::Error::other("offline"));
+        request(&mut ui).detach();
+        ui.choose_files(Vec::<String>::new());
+        drop(request(&mut ui));
+        ui.choose_files(["stale.mcap"]);
+        request(&mut ui).detach();
+        ui.choose_files(["active.mcap"]);
+        assert_eq!(
+            ui.read(|h| h.0.clone()),
+            ["offline", "cancel", "active.mcap"]
+        );
+    }
+
+    #[test]
+    fn invalid_url_never_reports_success() {
+        let mut ui = TestUi::new(Host::default(), [300., 200.]);
+        ui.update(|_, cx| {
+            open_url(cx, "no scheme".into(), |host, result, _| {
+                host.0.push(result.unwrap_err());
+            })
+            .unwrap()
+            .detach();
+        });
+        ui.finish_tasks();
+        assert!(ui.opened().is_empty());
+        assert_eq!(ui.read(|h| h.0.len()), 1);
     }
 }

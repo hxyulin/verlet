@@ -409,7 +409,7 @@ fn edges(solid: &Solid, view: &Projection, mut emit: impl FnMut(Point, Point)) {
     }
 }
 
-use rxui::{Canvas, Stroke};
+use rxui::{Canvas, Dash, Stroke};
 type LineDraw = (Point, Point, Stroke);
 fn line(a: Point, b: Point, color: Color, width: f32) -> LineDraw {
     (a, b, Stroke::new(width, color))
@@ -417,15 +417,10 @@ fn line(a: Point, b: Point, color: Color, width: f32) -> LineDraw {
 
 fn dashes(out: &mut Vec<LineDraw>, a: Point, b: Point, color: Color, width: f32) {
     let length = (b[0] - a[0]).hypot(b[1] - a[1]);
-    // An even count of 5 px steps leaves a gap at both corners.
-    let steps = ((length / 5.).ceil() as usize).max(1);
-    let at = |i: usize| {
-        let f = i as f32 / steps as f32;
-        [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
-    };
-    for i in (0..steps).step_by(2) {
-        out.push((at(i), at(i + 1), Stroke::new(width, color).flat()));
-    }
+    // Fit a whole number of alternating intervals to each projected edge.
+    let step = length / (length / 5.).ceil().max(1.);
+    let pen = Stroke::new(width, color).flat();
+    Dash::new(step, step).segments(a, b, |start, end| out.push((start, end, pen)));
 }
 
 fn arrow(out: &mut Vec<LineDraw>, from: Point, tip: Point, color: Color, width: f32) {

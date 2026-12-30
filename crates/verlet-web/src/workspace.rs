@@ -10,7 +10,7 @@ use crate::Replay;
 pub use dock::{Panel, Panels};
 use panes::Browser;
 use std::rc::Rc;
-use verlet_ui::style::{PrimaryUnless as _, count};
+use verlet_ui::style::count;
 use verlet_ui::{
     board::{Board, Host},
     tasks,
@@ -467,13 +467,6 @@ use rxui::{
 use std::{cell::RefCell, time::Duration};
 use verlet_ui::style::{compact_button, line, mono, panel, quiet, small};
 
-struct Slot(rxui::Content);
-impl View for Slot {
-    fn build(&self, ui: &mut Ui<'_, Self>) {
-        ui.insert(&self.0);
-    }
-}
-
 // This clock lives only while the active recording plays. Only the transport,
 // chart and task timeline subscribe to its ticks.
 struct Clock(Value<u64>, rxui::Task);
@@ -695,7 +688,8 @@ impl Workspace {
                                     .key("open-start")
                                     .width(108.)
                                     .margin_y(6.)
-                                    .primary_unless(busy)
+                                    .primary()
+                                    .disabled(busy)
                                     .on_click(|w, _| (w.ask)(Request::Pick));
                                 ui.wrap()
                                     .gap(6.)
@@ -749,7 +743,7 @@ impl Workspace {
                 });
                 state.add(
                     p.key(),
-                    DockPanel::new(p.title(), &Entity::new(Slot(body)))
+                    DockPanel::new(p.title(), &Entity::new(body))
                         .closable(false)
                         .detachable(false)
                         .keep_hidden(false),
@@ -843,7 +837,8 @@ impl Workspace {
                 compact_button(ui, if playing { "Pause" } else { "Play" })
                     .key("play")
                     .width(66.)
-                    .primary_unless(duration == 0)
+                    .primary()
+                    .disabled(duration == 0)
                     .on_click(|w, cx| {
                         w.toggle_play();
                         cx.notify();

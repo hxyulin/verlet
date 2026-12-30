@@ -7,23 +7,7 @@ struct Pose {
 }
 
 fn part(time: Duration, from: Duration, to: Duration) -> f32 {
-    let time = time.saturating_sub(from).as_secs_f32();
-    let t = (time / (to - from).as_secs_f32()).clamp(0., 1.);
-    // RXUI 0.2 EaseInOut is cubic-bezier(0.42, 0, 0.58, 1).
-    // Solve the horizontal coordinate before sampling the vertical one.
-    if t == 0. || t == 1. {
-        return t;
-    }
-    let mut u = t;
-    for _ in 0..8 {
-        let v = 1. - u;
-        let error = 3. * u * v * (0.42 * v + 0.58 * u) + u * u * u - t;
-        if error.abs() < 1e-6 {
-            break;
-        }
-        u -= error / (1.26 * (u * u + v * v) + 0.96 * u * v);
-    }
-    u * u * (3. - 2. * u)
+    rxui::Easing::EASE_IN_OUT.at(time.saturating_sub(from), to - from)
 }
 
 fn mix(a: [f32; 2], b: [f32; 2], part: f32) -> [f32; 2] {
@@ -166,7 +150,7 @@ impl Pointer {
     }
 }
 use super::super::style;
-use rxui::{Align, Cx, Justify, Ui, View, theme as C};
+use rxui::{Align, Cx, Dash, Justify, Stroke, Ui, View, theme as C};
 
 impl Pointer {
     pub(crate) fn restart(&mut self, cx: &mut Cx<'_, Self>) {
@@ -340,17 +324,13 @@ impl Pointer {
 fn dashed(ui: &mut Ui<'_, Pointer>, [x, y, w, h]: [f32; 4], key: &'static str) {
     ui.canvas(|_, canvas| {
         let [w, h] = canvas.size();
-        for k in (0..w as usize).step_by(10) {
-            let x = k as f32;
-            for y in [0., h - 2.] {
-                canvas.fill_rect([x, y, (w - x).min(6.), 2.], 0., C::FOCUS);
-            }
+        let pen = Stroke::new(2., C::FOCUS).flat();
+        // Each edge starts with ink at the top or left.
+        for y in [1., h - 1.] {
+            canvas.dashed_trace(&[[0., y], [w, y]], pen, &mut Dash::new(6., 4.));
         }
-        for k in (0..h as usize).step_by(10) {
-            let y = k as f32;
-            for x in [0., w - 2.] {
-                canvas.fill_rect([x, y, 2., (h - y).min(6.)], 0., C::FOCUS);
-            }
+        for x in [1., w - 1.] {
+            canvas.dashed_trace(&[[x, 0.], [x, h]], pen, &mut Dash::new(6., 4.));
         }
     })
     .key(key)

@@ -172,11 +172,9 @@ disposable builds and a separate test key before enabling each format.
 
 ## Native menus and dialogs
 
-Use RXUI's [native menu commands](https://github.com/hxyulin/rxui/blob/v0.2.0/crates/rxui/src/menus.rs)
-on macOS and Windows. RXUI wraps [muda](https://docs.rs/muda/latest/muda/)
-and resolves each handler, enabled state and shortcut against the focused
-window. Its winit host cannot attach GTK menus on Linux. Keep the in-app
-commands there and avoid initializing the native menu bar on that platform.
+Use RXUI's menu commands. It resolves each handler, enabled state and shortcut
+against the focused window. macOS shows them in the native menu bar. Windows
+shows them inside the window. Keep the in-app commands on Linux.
 
 | Menu | Commands |
 | --- | --- |
@@ -191,8 +189,7 @@ Undo against the focused text editor before the chart history. Disable
 session commands on Home. Keep board actions in the active session where
 the target and consequences are visible.
 
-Keep RXUI's existing [rfd](https://docs.rs/rfd/latest/rfd/) file dialogs
-for Open, Save and Locate. Use native alerts for simple discard decisions.
+Keep RXUI's file dialogs for Open, Save and Locate. Use native alerts for simple discard decisions.
 Keep Connect, build output, firmware review, tuning and Settings inside RXUI
 where users need live status, validation and multiple controls.
 

@@ -99,7 +99,7 @@ flash or reset after losing its reply.
 | Firmware builds | Native build providers | Works in a trusted workspace. Not tried over SSH. |
 | Agent access | CLI and MCP session tools | Works. The view answers the desktop inspection protocol through the helper after **Share** is on. |
 | Settings, menus and shortcuts | Shared preferences and actions | Use VS Code settings, keybindings and commands. VS Code owns window chrome and extension updates. Keep the native helper version compatible. |
-| Accessibility | Keyboard navigation in RXUI | The current canvas exposes one accessible label. Add a semantic DOM bridge or native VS Code controls for the accessible tree. GPU drawing alone cannot provide it. The RXUI 0.2.0 web host also lacks clipboard and IME input. |
+| Accessibility | RXUI mirrors its controls into the page for assistive technology | Not tried with a screen reader. |
 
 ## Where the probe lives
 

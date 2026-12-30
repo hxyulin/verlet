@@ -8,8 +8,8 @@ fn click(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, key: impl std::has
 
 const SIZES: [[u32; 2]; 3] = [[760, 560], [960, 660], [1440, 900]];
 
-// The rc.1 dock puts the toolbar below its 28-point tab strip.
-const STRIP_TOP: f32 = 68.;
+// The toolbar shares the tab strip immediately below the session bar.
+const STRIP_TOP: f32 = 40.;
 
 /// Four wheels with the same signals, and one long path.
 fn wheels() -> Desk {
@@ -74,9 +74,9 @@ fn plotted(ui: &mut TestUi<Desk, rxui::render::engine::Engine>, id: &str) -> boo
     })
 }
 
-/// The middle of a dock tab.
-fn dock_tab(ui: &TestUi<Desk, rxui::render::engine::Engine>, title: &str) -> [f32; 2] {
-    ui.find((Role::Tab, title)).center()
+/// The top edge of a dock tab.
+fn dock_tab(ui: &TestUi<Desk, rxui::render::engine::Engine>, title: &str) -> f32 {
+    ui.find((Role::Tab, title)).rect[1]
 }
 #[test]
 #[ignore = "requires a GPU adapter and system fonts"]
@@ -226,10 +226,45 @@ fn native_the_analysis_tab_still_drags_beside_its_tools() {
         assert!(ui.window().is_drag_source(), "{size:?}");
         ui.drag_over((Role::Tab, "Watches"));
         assert!(ui.release());
-        // Moving beside another tab leaves the toolbar below the same strip.
-        let header = dock_tab(&ui, "Watches")[1];
-        assert_eq!(dock_tab(&ui, "Analysis")[1], header, "{size:?}");
-        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], STRIP_TOP);
+        // Moving beside another tab keeps the toolbar in the same strip.
+        let header = dock_tab(&ui, "Watches");
+        frame(&mut ui, "docked-tabs", size);
+        assert_eq!(dock_tab(&ui, "Analysis"), header, "{size:?}");
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], header);
+        for viewport in [size, [960, 660], size] {
+            ui.resize(viewport.map(|n| n as f32));
+            ui.settle();
+            for name in ["Analysis", "Watches"] {
+                let tab = ui.find((Role::Tab, name));
+                assert_eq!(tab.rect, tab.visible, "{viewport:?} {name}");
+            }
+            for (key, name) in [
+                ("page-charts", "Charts"),
+                ("page-states", "States"),
+                ("page-model", "Model"),
+            ] {
+                if name != "Model" || cfg!(feature = "experimental-model") {
+                    assert_eq!(ui.find(Find::key(key)).name, name);
+                }
+            }
+            for key in [
+                "time-window",
+                "freeze",
+                "measure",
+                "undo-chart",
+                "add-chart",
+            ] {
+                let control = ui.find(Find::key(key));
+                assert!(
+                    (control.rect[2] - control.visible[2]).abs() < 0.5,
+                    "{viewport:?} {key}"
+                );
+            }
+        }
+        ui.click((Role::Tab, "Watches"));
+        assert!(bounds(&ui, "chart-toolbar").is_none());
+        ui.click((Role::Tab, "Analysis"));
+        assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], header);
         click(&mut ui, "panels-menu");
         click(&mut ui, "reset-panels");
         assert_eq!(bounds(&ui, "chart-toolbar").unwrap()[1], strip[1]);

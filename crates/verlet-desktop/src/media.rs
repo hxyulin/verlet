@@ -996,6 +996,11 @@ impl Playback {
     pub fn playing(&self, now: Instant) -> bool {
         self.started.is_some() && self.position(now) < self.recording.duration_us()
     }
+    /// Whether the published position still moves. A view that read the clock
+    /// itself could change without a notification.
+    pub(crate) fn shown_playing(&self) -> bool {
+        self.started.is_some() && self.playhead() < self.recording.duration_us()
+    }
     pub fn seek(&mut self, us: u64) {
         self.charts.invalidate();
         self.charts.selection = None;

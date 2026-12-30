@@ -176,7 +176,7 @@ for the [local CLI gateway](serve.md#packaging).
 Visit [localhost](http://127.0.0.1:8000/). Choose an example or
 open a [file recorded by Verlet](recording.md).
 
-The [VS Code extension](vscode.md#replay-extension) packages the same
+The [VS Code extension](vscode.md) packages the same
 viewer.
 
 The viewer's layout and input run without a browser. These tests render

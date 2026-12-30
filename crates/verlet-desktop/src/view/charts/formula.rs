@@ -1,6 +1,5 @@
 use super::*;
 use rxui::{Cx, Task};
-use verlet_ui::style::PrimaryUnless as _;
 mod sampling;
 use crate::derived::Kind;
 use crate::{
@@ -47,6 +46,7 @@ pub(crate) struct Editor {
     preview: Option<Preview>,
     task: Option<Task>,
     generation: Arc<()>,
+    cut: std::cell::Cell<Option<Task>>,
 }
 
 pub(super) fn reference(key: &str) -> String {
@@ -193,6 +193,7 @@ impl Desk {
             preview: None,
             task: None,
             generation: Arc::new(()),
+            cut: Default::default(),
         };
         self.charts().menu = None;
         self.formula = Some(editor);
@@ -202,6 +203,7 @@ impl Desk {
         let Some(mut editor) = self.formula.take() else {
             return;
         };
+        editor.cut.set(None);
         change(&mut editor);
         editor.preview = None;
         editor.task = None;
@@ -431,6 +433,7 @@ impl Editor {
                 range,
             } => {
                 if let Some(e) = &app.formula {
+                    e.cut.set(None);
                     e.composition.set((text, selection.end, range));
                 }
             }
@@ -450,6 +453,7 @@ impl Editor {
             if let Some(e) = &app.formula {
                 e.focused.set(focused);
                 if !focused {
+                    e.cut.set(None);
                     e.composition.set(Default::default());
                 }
             }
@@ -508,13 +512,18 @@ impl Editor {
                         }
                     });
                 }
-                Key::Char('c' | 'x') if command => {
-                    if !selection.is_empty()
-                        && cx.write_clipboard(&text[selection.clone()])
-                        && event.key == Key::Char('x')
-                    {
-                        app.change_formula(|e| e.replace(selection, ""), cx);
-                    }
+                Key::Char('c') if command && !selection.is_empty() => {
+                    cx.write_clipboard(&text[selection]);
+                }
+                Key::Char('x') if command && !selection.is_empty() => {
+                    let task =
+                        cx.try_write_clipboard(&text[selection.clone()], move |app, result, cx| {
+                            if result.is_ok() {
+                                app.change_formula(|e| e.replace(selection, ""), cx);
+                            }
+                        });
+                    // Moving the selection, editing, blurring or dropping this editor cancels the reply.
+                    e.cut.set(Some(task));
                 }
                 Key::Left | Key::Right | Key::Home | Key::End => {
                     let to = match event.key {
@@ -550,6 +559,7 @@ impl Editor {
         if self.draft.expression.is_char_boundary(anchor)
             && self.draft.expression.is_char_boundary(caret)
         {
+            self.cut.set(None);
             self.ends.set([anchor, caret]);
         }
     }
@@ -717,7 +727,8 @@ impl Editor {
                 })
                 .width(86.)
                 .key("apply-formula")
-                .primary_unless(self.plan.is_none())
+                .primary()
+                .disabled(self.plan.is_none())
                 .on_click(|app, cx| {
                     app.apply_formula(Action::Apply);
                     cx.notify();
@@ -896,4 +907,73 @@ fn inserting_an_input_preserves_utf8_selection_and_undo_after_blur() {
     ui.click(Find::key("insert-speed"));
     assert_eq!(ui.read(expression), "α+speed");
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}
+
+#[test]
+fn cut_waits_for_the_clipboard_and_the_original_formula_selection() {
+    use rxui::{Find, TestUi, Ui, View};
+    use std::{cell::RefCell, rc::Rc};
+    type Pending = Rc<RefCell<Vec<Box<dyn FnOnce(std::io::Result<()>)>>>>;
+    #[derive(Clone, Default)]
+    struct Late(Pending);
+    impl rxui::embed::Clipboard for Late {
+        fn read(&mut self) -> Option<String> {
+            None
+        }
+        fn write(&mut self, text: &str) -> bool {
+            self.write_with_result(text, Box::new(|_| {}));
+            true
+        }
+        fn write_with_result(&mut self, text: &str, done: Box<dyn FnOnce(std::io::Result<()>)>) {
+            assert_eq!(text, "α+β");
+            self.0.borrow_mut().push(done)
+        }
+    }
+    impl Late {
+        fn reject(&self) {
+            let cb = self.0.borrow_mut().pop().expect("a clipboard write");
+            cb(Err(std::io::Error::other("refused")));
+        }
+    }
+    let mut ui = TestUi::new(crate::tests::demo_desk(), [1180., 780.]);
+    let clip = Late::default();
+    rxui::embed::set_clipboard(clip.clone());
+    ui.click(Find::key("add-trace-1"));
+    ui.click(Find::key("new-formula"));
+    ui.click(Find::key("formula-expression"));
+    ui.write("α+β");
+    ui.key(Key::Char('a').with_command());
+    ui.key(Key::Char('x').with_command());
+    clip.reject();
+    ui.settle();
+    let formula = ui.read(|d| d.formula.as_ref().unwrap().draft.expression.clone());
+    assert_eq!(formula, "α+β");
+    ui.key(Key::Char('x').with_command());
+    ui.key(Key::Left);
+    clip.0.borrow_mut().pop().unwrap()(Ok(()));
+    ui.settle();
+    let expression = |d: &Desk| d.formula.as_ref().unwrap().draft.expression.clone();
+    assert_eq!(ui.read(expression), "α+β");
+    ui.key(Key::Char('a').with_command());
+    ui.key(Key::Char('x').with_command());
+    clip.0.borrow_mut().pop().unwrap()(Ok(()));
+    ui.settle();
+    assert_eq!(ui.read(expression), "");
+    ui.key(Key::Char('z').with_command());
+    assert_eq!(ui.read(expression), "α+β");
+    struct Field(Value<String>);
+    impl View for Field {
+        fn build(&self, ui: &mut Ui<'_, Self>) {
+            ui.text_input(&self.0).key(1);
+        }
+    }
+    let mut field = TestUi::new(Field(Value::new("α+β".into())), [300., 100.]);
+    rxui::embed::set_clipboard(clip.clone());
+    field.click(Find::key(1));
+    field.key(Key::Char('a').with_command());
+    field.key(Key::Char('x').with_command());
+    clip.reject();
+    field.settle();
+    let input = field.read(|f| f.0.get());
+    assert_eq!((formula, input), ("α+β".into(), "α+β".into()));
 }

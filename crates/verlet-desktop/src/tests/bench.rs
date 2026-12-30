@@ -869,10 +869,13 @@ fn native_watches_keep_every_column_in_a_pane_of_any_width() {
 fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
     let mut ui = window(chassis());
     // The captions leave before a control does.
-    for size in [[760, 560], [820, 560], NARROW, WIDE] {
+    for size in [[760, 560], [820, 560], [885, 560], [940, 560], NARROW, WIDE] {
         ui.resize(size.map(|n| n as f32));
         ui.settle();
         frame(&mut ui, "toolbar", size);
+        if cfg!(feature = "experimental-model") {
+            shown(&mut ui, "page-model");
+        }
         for key in [
             "page-charts",
             "freeze",
@@ -885,6 +888,7 @@ fn native_chart_toolbar_stays_whole_in_the_smallest_window() {
         let measure = ui.find(Find::key("measure"));
         assert_eq!(measure.name, "Measure", "{size:?}");
         click(&mut ui, "measure");
+        assert_eq!(ui.find(Find::key("measure")).name, "Done");
         shown(&mut ui, "add-chart");
         click(&mut ui, "measure");
         assert!(ui.read(|d| d.tabs[0].work.charts.selection.is_none()));

@@ -8,7 +8,6 @@ use crate::{
     workspace::{Active, Page},
 };
 use rxui::{Align, Color, Icon, Live, Role, theme as C};
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{compact_button, count, dot, heading, line, mono, quiet, small, toggle};
 #[derive(Hash, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Menu {
@@ -739,7 +738,8 @@ impl Desk {
             Box::new(move |ui| {
                 let b = compact_button(ui, title)
                     .key("reconnect")
-                    .primary_unless(busy);
+                    .primary()
+                    .disabled(busy);
                 let b = if direct && debug {
                     b.tooltip("Debug attachment. It can halt the core.")
                 } else {

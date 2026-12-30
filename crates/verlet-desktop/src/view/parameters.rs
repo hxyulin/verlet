@@ -9,7 +9,6 @@ use crate::parameters::{Row as Parameter, sets::Purpose};
 use rxui::{Color, Ellipsis, Icon, Key, ListValue, Role, theme as C};
 use verlet_core::tree::NodeRef;
 use verlet_inspect::{Outcome, ParameterField};
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{compact_button, count};
 use verlet_ui::style::{heading, line, mono, panel, quiet, row_button, small, toggle};
 
@@ -694,7 +693,8 @@ impl Tab {
                                 .fill_width()
                                 .padding_x(4.)
                                 .key("param-apply")
-                                .primary_unless(blocked || stale || !r.can_apply())
+                                .primary()
+                                .disabled(blocked || stale || !r.can_apply())
                                 .on_click(move |app, cx| {
                                     if app.selected_view_id() == Some(view)
                                         && app.active().parameters.opened() == Some(index)

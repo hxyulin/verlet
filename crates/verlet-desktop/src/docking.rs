@@ -385,7 +385,7 @@ impl Panels {
         }
     }
 
-    fn siblings(&self, panel: Panel) -> impl Iterator<Item = Panel> {
+    pub(crate) fn siblings(&self, panel: Panel) -> impl Iterator<Item = Panel> {
         group(&self.displayed(), panel.key())
             .unwrap_or_default()
             .into_iter()

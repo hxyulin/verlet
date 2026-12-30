@@ -9,7 +9,6 @@ use rxui::Ellipsis;
 use std::sync::LazyLock;
 use verlet_core::WatchEvent;
 use verlet_core::{Sample, Value};
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::{Side, Snapshot, history::History};
 
 /// One decimal, or none for a whole number.
@@ -101,7 +100,8 @@ impl Desk {
                             .leading_icon(Icon::PLAY)
                             .key("start-guide")
                             .margin_y(6.)
-                            .primary_unless(self.opening.is_some())
+                            .primary()
+                            .disabled(self.opening.is_some())
                             .on_click(|d, cx| {
                                 d.start_guide(cx);
                                 cx.notify();
@@ -355,6 +355,7 @@ impl Desk {
                 .background(C::DIVIDER);
             ui.column().fill().show(|ui| {
                 header(ui, "Analysis");
+                ui.part(Desk::plot_tools);
                 ui.part(Desk::page_plots);
             });
         });

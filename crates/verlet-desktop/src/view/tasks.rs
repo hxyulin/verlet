@@ -2,7 +2,6 @@
 use super::{Desk, Ui};
 use crate::actions::Control;
 use rxui::{Icon, theme as C};
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{count, heading, line, small};
 
 impl Desk {
@@ -38,7 +37,8 @@ impl Desk {
                             .height(25.)
                             .key("task-start")
                             .accessibility_label("Start the task trace")
-                            .primary_unless(control.blocked().is_some())
+                            .primary()
+                            .disabled(control.blocked().is_some())
                             .on_click(|d, cx| {
                                 d.start_tasks();
                                 cx.notify();

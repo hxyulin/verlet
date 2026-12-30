@@ -168,12 +168,6 @@ impl Desk {
     }
 }
 
-struct Slot(rxui::Content);
-impl View for Slot {
-    fn build(&self, ui: &mut Ui<'_, Self>) {
-        ui.insert(&self.0);
-    }
-}
 impl Desk {
     fn panel(&self, p: Panel, ui: &mut Ui<'_, Self>) {
         match p {
@@ -237,7 +231,7 @@ impl Desk {
                 });
                 state.add(
                     p.key(),
-                    DockPanel::new(p.title(), &Entity::new(Slot(slot)))
+                    DockPanel::new(p.title(), &Entity::new(slot))
                         .detachable(false)
                         .keep_hidden(false),
                 );
@@ -251,8 +245,17 @@ impl Desk {
             state.set_layout(&layout);
             *last.borrow_mut() = layout;
         }
+        let tools = ui.content(move |d, ui| {
+            if d.board()
+                .is_some_and(|b| b.charts().document.dock.id() == id)
+            {
+                d.plot_tools(ui);
+            }
+        });
         ui.add(
             dock(&state)
+                .tab_height(36.)
+                .tab_content(move |panel| (panel == Panel::Analysis.key()).then(|| tools.clone()))
                 .min_size(PANE)
                 .on_close(ui, move |d, name, cx| {
                     if let Some(p) = Panel::EACH.into_iter().find(|p| p.key() == name)
@@ -335,13 +338,6 @@ impl Desk {
         }
         cx.notify();
     }
-    /// Every dialog needs this. Commands do not reach a dialog, so RXUI would close the window
-    /// for the key of Close tab.
-    fn keep_window(&mut self, e: &rxui::KeyEvent, cx: &mut Cx<'_, Self>) {
-        if e.key == rxui::Key::Char('w') && e.modifiers.command() {
-            cx.prevent_default();
-        }
-    }
     fn dialogs(&self, ui: &mut Ui<'_, Self>) {
         self.sync_parameter_access();
         let Some(kind) = self.dialog_kind() else {
@@ -370,7 +366,6 @@ impl Desk {
             });
         })
         .backdrop(style::dialog(&ui_theme))
-        .on_key(Desk::keep_window)
         .on_close_request(|d, cx| {
             cx.prevent_default();
             d.cancel_dialog(cx);

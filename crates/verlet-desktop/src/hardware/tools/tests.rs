@@ -170,7 +170,7 @@ fn native_board_review_runs_only_the_confirmed_action() {
         });
     });
     ui.click(rxui::Find::key("board-confirm"));
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     while !ui.has("Working") {
         assert!(start.elapsed() < std::time::Duration::from_secs(3));
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -441,7 +441,7 @@ fn native_status_bar_opens_the_live_session_without_a_probe_picker() {
 fn native_build_review_and_flash_on_the_mock_board() {
     fn settle(ui: &mut rxui::TestUi<Desk, impl rxui::render::text::TextEngine>) {
         // Compiling the example can exceed TestUi's ten-second task deadline.
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         ui.settle();
         while ui.read(|d| d.setup.as_ref().is_some_and(|s| s.busy.is_some())) {
             assert!(start.elapsed() < std::time::Duration::from_secs(120));

@@ -15,7 +15,6 @@ use verlet_core::{
     WatchOptions,
     tree::{Content, NodeRef, OperationView},
 };
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{MONO, compact_button, count};
 
 /// The search field, the details and Symbols start and end here.
@@ -1904,7 +1903,8 @@ impl Tab {
                     .leading_icon(*super::style::CHART)
                     .key("plot")
                     .padding_x(8.)
-                    .primary_unless(disabled)
+                    .primary()
+                    .disabled(disabled)
                     .on_click(move |d, cx| {
                         d.watch(index, true);
                         d.watch_changed();

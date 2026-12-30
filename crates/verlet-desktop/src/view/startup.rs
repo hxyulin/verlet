@@ -7,7 +7,6 @@ use crate::{
     updates::{Download, Package, Source},
 };
 use rxui::{Align, Ellipsis, Icon, theme as C};
-use verlet_ui::style::PrimaryUnless as _;
 use verlet_ui::style::{heading, line, mono, quiet, row_button, small, toggle};
 
 fn section(ui: &mut Ui<'_, Desk>, title: &'static str) {
@@ -91,7 +90,8 @@ impl Desk {
                             ui.button("Open file…")
                                 .leading_icon(Icon::FOLDER_OPEN)
                                 .key("welcome-open")
-                                .primary_unless(busy)
+                                .primary()
+                                .disabled(busy)
                                 .on_click(|d, cx| {
                                     d.pick_file(cx);
                                     cx.notify();

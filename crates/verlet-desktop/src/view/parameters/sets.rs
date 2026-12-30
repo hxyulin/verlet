@@ -9,7 +9,6 @@ use rxui::{
 };
 use std::collections::BTreeMap;
 use verlet_core::Limits;
-use verlet_ui::style::PrimaryUnless as _;
 
 impl Desk {
     pub(crate) fn page_sets(&self, ui: &mut Ui<'_, Self>) {
@@ -228,7 +227,8 @@ impl Sets {
                             .key("set-review")
                             .font_size(12.)
                             .fill_width()
-                            .primary_unless(blocked)
+                            .primary()
+                            .disabled(blocked)
                             .on_click(|app, cx| {
                                 app.read_set(Purpose::Apply, cx);
                                 cx.notify();
@@ -517,7 +517,7 @@ impl Sets {
         } else {
             columns.insert(0, ("action", "Select", ACTION));
         }
-        let mut grid = table::<Desk, _, _>(rows, LINE);
+        let mut grid = table::<Desk, _, _>(rows, LINE).header_background(C::RAISED);
         for (key, title, default) in columns {
             let width = match key {
                 "action" => Width::fixed(ACTION),
@@ -683,7 +683,8 @@ impl Sets {
             ))
             .key("set-apply")
             .font_size(12.)
-            .primary_unless(count == 0 || hidden > 0 || self.busy())
+            .primary()
+            .disabled(count == 0 || hidden > 0 || self.busy())
             .on_click(move |app, cx| {
                 if app.selected_view_id() != Some(view) {
                     return;

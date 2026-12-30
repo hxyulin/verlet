@@ -1,13 +1,13 @@
 //! The dividers between charts and the drag that moves a chart by its title.
-//! RXUI's own split reports no double-click and has one pair of panes. These
-//! dividers resize two neighbours inside a stack that can also scroll.
 use super::{
     Chart, ChartId, Edge, Edit, Layout,
     rows::{Fit, GAP, Grip, MIN_WIDTH, Resize, Slot, shown_share},
 };
-use rxui::{Cursor, DragEvent, Key, PointerButton, Role, Ui, theme as C};
-/// Pixels that an arrow key moves a divider.
-const NUDGE: f32 = 16.;
+use rxui::{
+    Cursor, DragEvent, Ui,
+    controls::{SplitAxis, SplitEvent, splitter},
+    theme as C,
+};
 
 /// A chart held by its title. Never part of layout or undo.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,11 +135,10 @@ pub fn arrange<V: Host + crate::drag::Host>(
                     if !stacked && i > 0 {
                         divider(
                             ui,
-                            false,
+                            format!("column-divider-{}", charts[i].id.0),
                             Edit::Equalize(Some(charts[i].id)),
                             Grip::Column(charts[i].id, width - GAP),
                         )
-                        .key(format!("column-divider-{}", charts[i].id.0))
                         .accessibility_label("Chart width")
                         .width(GAP)
                         .fill_height();
@@ -171,85 +170,44 @@ pub fn arrange<V: Host + crate::drag::Host>(
             });
         if index + 1 < rows.len() {
             let id = charts[0].id;
-            divider(ui, true, Edit::Equalize(None), Grip::Row(id, fit.clone()))
-                .key(format!("row-divider-{}", id.0))
-                .accessibility_label("Row height")
-                .fill_width()
-                .height(GAP);
+            divider(
+                ui,
+                format!("row-divider-{}", id.0),
+                Edit::Equalize(None),
+                Grip::Row(id, fit.clone()),
+            )
+            .accessibility_label("Row height")
+            .fill_width()
+            .height(GAP);
         }
     }
 }
 
 fn divider<'a, 'u, V: Host>(
     ui: &'a mut Ui<'u, V>,
-    vertical: bool,
+    key: String,
     even: Edit,
     grip: Grip,
-) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Block> {
-    let along = move |[x, y]: [f32; 2]| if vertical { y } else { x };
-    let on_key = grip.clone();
-    let on_enter = even.clone();
-    ui.block()
-        .focusable(true)
-        .radius(2.)
-        .accessibility_role(Role::Splitter)
-        .cursor(if vertical {
-            Cursor::RowResize
-        } else {
-            Cursor::ColumnResize
-        })
-        .on_double_click(move |host, cx| {
-            host.arrange(even.clone());
+) -> rxui::Element<'a, Ui<'u, V>, rxui::kinds::Control> {
+    let axis = match grip {
+        Grip::Column(..) => SplitAxis::Columns,
+        Grip::Row(..) => SplitAxis::Rows,
+    };
+    ui.add_keyed(
+        key,
+        splitter(axis, move |host: &mut V, event, cx| {
+            match event {
+                SplitEvent::Begin => host.resize(Resize::Begin(grip.clone())),
+                SplitEvent::Drag(d) => host.resize(Resize::To(d)),
+                SplitEvent::Nudge(d) => host.resize(Resize::Nudge(grip.clone(), d)),
+                SplitEvent::End => host.resize(Resize::End),
+                SplitEvent::Cancel => host.resize(Resize::Cancel),
+                SplitEvent::Reset => host.arrange(even.clone()),
+            }
             cx.notify();
-        })
-        .on_pointer_down(move |host, e, cx| {
-            if e.button == Some(PointerButton::Primary) {
-                cx.capture_pointer();
-                host.resize(Resize::Begin(grip.clone()));
-                cx.notify();
-            }
-        })
-        .on_pointer_move(move |host, e, cx| {
-            if let Some(d) = e.drag {
-                host.resize(Resize::To(along(d)));
-                cx.notify();
-            }
-        })
-        .on_pointer_up(|host, e, cx| {
-            host.resize(if e.is_cancelled {
-                Resize::Cancel
-            } else {
-                Resize::End
-            });
-            cx.notify();
-        })
-        .on_key(move |host, e, cx| {
-            match (e.key, vertical) {
-                (Key::Up, true) | (Key::Left, false) => {
-                    host.resize(Resize::Nudge(on_key.clone(), -NUDGE))
-                }
-                (Key::Down, true) | (Key::Right, false) => {
-                    host.resize(Resize::Nudge(on_key.clone(), NUDGE))
-                }
-                (Key::Enter, _) => host.arrange(on_enter.clone()),
-                (Key::Escape, _) => host.resize(Resize::Cancel),
-                _ => return,
-            }
-            cx.prevent_default();
-            cx.notify();
-        })
-        .on_raw_key(|host, e, cx| {
-            if !e.is_pressed {
-                host.resize(Resize::End);
-                cx.notify();
-            }
-        })
-        .on_focus(|host, focused, cx| {
-            if !focused {
-                host.resize(Resize::End);
-                cx.notify();
-            }
-        })
+        }),
+    )
+    .radius(2.)
 }
 pub fn title<'a, 'u, V: Host>(
     ui: &'a mut Ui<'u, V>,

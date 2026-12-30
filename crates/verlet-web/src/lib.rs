@@ -578,7 +578,6 @@ mod tests {
 struct Mounted<V: 'static> {
     _app: rxui::web::WebApp,
     root: rxui::Entity<V>,
-    wake: rxui::Sender<()>,
     updating: std::cell::Cell<bool>,
 }
 #[cfg(target_arch = "wasm32")]
@@ -587,7 +586,7 @@ impl<V: rxui::View> Mounted<V> {
         let root = rxui::Entity::new(view);
         let app = rxui::web::WebCanvas::new(canvas)
             .font(FONT)
-            .rendering(rxui::Rendering::Gpu)
+            .require_backend(rxui::web::WebBackend::WebGpu)
             .themes(verlet_ui::style::themes())
             .theme_mode(theme)
             .mount({
@@ -595,15 +594,13 @@ impl<V: rxui::View> Mounted<V> {
                 move || root
             })
             .await
-            .map_err(|e| e.to_string())?;
-        if !app.is_gpu() {
-            return Err("WebGPU unavailable".into());
-        }
-        let wake = root.update(|_, cx| cx.sender(|_, (), _| {}));
+            .map_err(|e| match e {
+                rxui::web::WebError::BackendUnavailable(..) => "WebGPU unavailable".to_owned(),
+                other => other.to_string(),
+            })?;
         Ok(Self {
             _app: app,
             root,
-            wake,
             updating: Default::default(),
         })
     }
@@ -620,9 +617,6 @@ impl<V: rxui::View> Mounted<V> {
             result
         });
         self.updating.set(false);
-        match self.wake.send(()) {
-            Ok(()) | Err(rxui::SendError::Full(())) => Ok(result),
-            Err(rxui::SendError::Closed(())) => Err("View closed".into()),
-        }
+        Ok(result)
     }
 }

@@ -4,7 +4,7 @@ use crate::{
     history::{Event, Events, History, Sample, Scalar},
 };
 pub use rxui::Color;
-use rxui::{Canvas, Stroke, Ui, theme};
+use rxui::{Canvas, Dash, Stroke, Ui, theme};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -124,44 +124,6 @@ fn reduce(run: &[Point], width: f32, mut emit: impl FnMut(Point)) {
             }
         }
         start = end;
-    }
-}
-
-/// Keep paths in RXUI's analytic renderer. Short bounds also limit the
-/// pixels tested against each segment. Share one endpoint for a round join.
-fn polyline(c: &mut Canvas<'_>, points: &[[f32; 2]], stroke: Stroke) {
-    const SEGMENTS: usize = 16;
-    for start in (0..points.len().saturating_sub(1)).step_by(SEGMENTS) {
-        let end = (start + SEGMENTS + 1).min(points.len());
-        c.polyline(&points[start..end], stroke);
-    }
-}
-
-/// The drawn parts of a segment under a dash pattern that continues from
-/// `phase`, the distance already travelled along the run.
-fn dash(start: [f32; 2], end: [f32; 2], phase: &mut f32, mut emit: impl FnMut([f32; 2], [f32; 2])) {
-    const ON: f32 = 6.;
-    const PERIOD: f32 = 10.;
-    let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
-    let length = dx.hypot(dy);
-    let at = |d: f32| [start[0] + dx * d / length, start[1] + dy * d / length];
-    let mut done = 0.;
-    while done < length {
-        let position = *phase % PERIOD;
-        let drawn = position < ON;
-        // A step too small for f32 to add would never finish the segment.
-        let step = if drawn {
-            ON - position
-        } else {
-            PERIOD - position
-        }
-        .max(0.01);
-        let next = (done + step).min(length);
-        if drawn {
-            emit(at(done), at(next));
-        }
-        *phase += next - done;
-        done = next;
     }
 }
 
@@ -450,36 +412,34 @@ impl Plot {
             } else {
                 self.right
             };
-            let stroke = Stroke::new(width, series.ink).preserve_points();
+            let stroke = Stroke::new(width, series.ink);
             let mut draw_run = |run: &mut Vec<Point>, c: &mut Canvas<'_>| {
                 points.clear();
-                let mut phase = 0.;
+                let mut dash = Dash::new(6., 4.);
                 let mut prev = None;
                 reduce(run, pixels, |p| {
                     let end = [p.x * w, p.y * h];
-                    let mut start = prev.unwrap_or(end);
                     if series.step {
+                        let start = prev.replace(end).unwrap_or(end);
                         let corner = [end[0], start[1]];
                         if dashed {
+                            // Only the changes are dashed. Holds do not advance the phase.
                             c.line(start, corner, stroke.flat());
-                        } else {
-                            points.push(corner);
+                            c.dashed_trace(&[corner, end], stroke.flat(), &mut dash);
+                            return;
                         }
-                        start = corner;
+                        points.push(corner);
                     }
-                    if dashed {
-                        dash(start, end, &mut phase, |a, b| c.line(a, b, stroke.flat()));
-                    } else {
-                        points.push(end);
-                    }
-                    prev = Some(end);
+                    points.push(end);
                 });
-                if !dashed {
-                    if run.len() == 1 {
-                        c.fill_circle(points[0], width / 2., series.ink);
-                    } else if !points.is_empty() {
-                        polyline(c, &points, stroke);
+                if dashed {
+                    if !series.step {
+                        c.dashed_trace(&points, stroke.flat(), &mut dash);
                     }
+                } else if run.len() == 1 {
+                    c.fill_circle(points[0], width / 2., series.ink);
+                } else {
+                    c.trace(&points, stroke);
                 }
                 run.clear();
             };
@@ -642,7 +602,7 @@ impl SpectrumPlot {
         let position = |p: Point| [p.x * w, p.y * h];
         let mut path = Vec::new();
         reduce(&points, w, |p| path.push(position(p)));
-        polyline(c, &path, Stroke::new(1.6, self.ink).preserve_points());
+        c.trace(&path, Stroke::new(1.6, self.ink));
     }
 
     fn marker(&self, c: &mut Canvas<'_>, cursor: usize) {
@@ -758,12 +718,10 @@ mod tests {
 
     #[test]
     fn dashes_continue_across_segments_and_cover_six_of_ten_pixels() {
-        let mut phase = 0.;
+        let mut dash = Dash::new(6., 4.);
         let mut drawn = Vec::new();
         for [from, to] in [[0., 4.], [4., 13.], [13., 25.], [25., 37.]] {
-            dash([from, 0.], [to, 0.], &mut phase, |a, b| {
-                drawn.push((a[0], b[0]))
-            });
+            dash.segments([from, 0.], [to, 0.], |a, b| drawn.push((a[0], b[0])));
         }
         // One pattern over 0..37, whatever the segment boundaries.
         assert_eq!(
@@ -779,7 +737,7 @@ mod tests {
             ]
         );
         // A point draws nothing and does not loop.
-        dash([1., 1.], [1., 1.], &mut phase, |_, _| panic!());
+        dash.segments([1., 1.], [1., 1.], |_, _| panic!());
     }
 
     #[test]

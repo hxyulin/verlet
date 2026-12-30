@@ -1119,3 +1119,33 @@ fn replay_shortcuts_only_run_on_the_background() {
     }
     assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
 }
+
+/// The chart and the watches read the playhead. Only the clock moves here, so
+/// a read that the view does not track would leave them behind the transport.
+#[test]
+fn playback_redraws_the_chart_and_the_watches() {
+    let (mut view, page) = workspace();
+    view.open_demo(PI).unwrap();
+    let mut ui = mount(view, [1280., 800.]);
+    let chart = |ui: &mut Mounted| {
+        let [x, y, w, h] = ui.find(Find::key("chart-1")).rect.map(|n| n as u32);
+        let picture = ui.picture(1.);
+        (y..y + h)
+            .flat_map(|y| (x..x + w).map(move |x| [x, y]))
+            .map(|at| picture.pixel(at))
+            .collect::<Vec<_>>()
+    };
+    let value = |ui: &Mounted| ui.find(Find::key("watch-value-0")).text;
+    ui.click(Find::key("play"));
+    let mut last = (value(&ui), chart(&mut ui));
+    for ms in [400., 800.] {
+        page.clock.set(ms);
+        ui.advance(std::time::Duration::from_millis(16));
+        ui.settle();
+        let next = (value(&ui), chart(&mut ui));
+        assert!(next.0 != last.0, "watch still reads {}", next.0);
+        assert!(next.1 != last.1, "chart did not move");
+        last = next;
+    }
+    assert!(ui.warnings().is_empty(), "{:?}", ui.warnings());
+}

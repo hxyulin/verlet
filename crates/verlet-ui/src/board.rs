@@ -17,7 +17,7 @@ use crate::{
 };
 pub use analysis::Inspection;
 use rxui::{Cx, Icon, Key, PointerButton, Ui, Value, theme as C};
-use std::{cell::Cell, collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, rc::Rc};
 use verlet_core::{ClockSource, WatchEvent};
 
 const MIN_SPAN: u64 = 10_000;
@@ -101,9 +101,9 @@ pub struct Board {
     history: VecDeque<Layout>,
     resizing: crate::layout::rows::Resizing<()>,
     next_id: usize,
-    /// Recorder elapsed time of the playhead. The host sets it while it
-    /// draws each frame.
-    position: Cell<u64>,
+    /// Recorder elapsed time of the playhead. Each part that reads it follows
+    /// a playing host.
+    position: Value<u64>,
     span: u64,
     selection: Option<Selection>,
     /// The pointer as a fraction of the plot width, on one clock.
@@ -129,7 +129,7 @@ impl Board {
             history: VecDeque::new(),
             resizing: Default::default(),
             next_id: 0,
-            position: Cell::new(0),
+            position: Value::new(0),
             span,
             selection: None,
             cursor: Value::default(),

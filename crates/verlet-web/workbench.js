@@ -151,8 +151,9 @@ const host = {
       if (error.name === "NotFoundError") return null;
       throw error;
     }
-    const { ports } = await import("./ports.js");
-    for (const [name, port] of await ports()) if (port === chosen) return name;
+    const { ports, only } = await import("./ports.js");
+    const named = await ports();
+    for (const [name, same] of named) if (same.includes(chosen) && only(named, name)) return name;
     throw Error("The browser no longer lists this port.");
   },
 

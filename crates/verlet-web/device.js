@@ -1,11 +1,13 @@
 // The Verlet service of a page that opens serial ports itself. A worker keeps
 // its timers while the page is in the background, so the board stays connected.
 import init, { Device } from "./verlet_web.js";
-import { ports } from "./ports.js";
+import { ports, only } from "./ports.js";
 
 const WRITE_TIMEOUT = 500;
 // The browser drops received bytes once this many wait.
 const BUFFER = 64 * 1024;
+// A service that falls this far behind has lost its board anyway.
+const BACKLOG = 1024 * 1024;
 
 const ready = init();
 // Ports that still close, with the end of that.
@@ -20,6 +22,7 @@ const after = (ms, run) => {
 class Line {
   #port; #reader; #writer; #failure; #wake; #pumped;
   #chunks = [];
+  #held = 0;
   #open = true;
 
   constructor(port) {
@@ -37,6 +40,13 @@ class Line {
         for (;;) {
           const { value, done } = await this.#reader.read();
           if (done) break;
+          this.#held += value.length;
+          if (this.#held > BACKLOG) {
+            // Old samples are no use, and a silent gap would look like data.
+            this.#chunks = [];
+            this.#open = false;
+            throw Error("This page fell behind the serial port");
+          }
           this.#chunks.push(value);
           this.#wake?.();
         }
@@ -59,7 +69,11 @@ class Line {
       });
       this.#wake = undefined;
     }
-    if (this.#chunks.length) return this.#chunks.shift();
+    if (this.#chunks.length) {
+      const chunk = this.#chunks.shift();
+      this.#held -= chunk.length;
+      return chunk;
+    }
     if (!this.#open) throw this.#failure;
     return null;
   }
@@ -92,7 +106,7 @@ class Line {
 }
 
 async function open(path, baudRate) {
-  const port = (await ports()).get(path);
+  const port = only(await ports(), path);
   if (!port) throw Error(`This site may not use ${path}. Choose the port again.`);
   await closing.get(port);
   await port.open({ baudRate, bufferSize: BUFFER });

@@ -1,103 +1,114 @@
 # RXUI upgrade measurements
 
-Verlet compared crates.io RXUI 0.2.0-alpha with
-[6514bcc](https://github.com/hxyulin/rxui/commit/6514bccb0fa177c7da417af55165754ee6e6fc98)
-on an Apple M5 Max with 128 GiB of memory. The change includes wgpu 30.0.2
-to 31.0.1 and Taffy 0.15.1 to 0.17.0. These results cover the whole change.
-Both versions include the same in-progress Verlet features. The new desktop
-also uses RXUI's new menu, keymap, focus and window sizing APIs.
+Verlet compared crates.io RXUI 0.2.0 with 0.3.0-rc.1 on an Apple M5 Max with
+128 GiB of memory. Version 0.3 keeps the view and updates only what changed.
+It also has a CPU renderer. Verlet starts with `Rendering::Adaptive`, which
+chooses the renderer by load. Set `VERLET_RENDERER=cpu` or
+`VERLET_RENDERER=gpu` to force one.
 
-## Chart performance
+Each number is the median of 7 processes, or 21 for the first picture. No
+other build was running. The charts use a 1440 × 1000 target with four charts
+of two traces, 10,000 samples each. The desktop uses 1280 × 820. All pictures
+are drawn offscreen at scale 1.
 
-The replay benchmark uses a 1440 × 1000 offscreen Metal target. Four charts
-show two traces each. Each trace has 10,000 samples at 1 kHz, of which
-about 5,000 are visible before zooming. Each workload warms up for 60 frames
-and measures 300. We alternated release binaries and took the median of
-three runs per version. The frame timer covers input, view construction,
-layout, painting and submission. It stops before waiting for the GPU.
+## CPU work
 
-| Workload | Old median ms | Git median ms | Old p95 ms | Git p95 ms | Old allocations/frame | Git allocations/frame |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Replay | 2.550 | 1.994 | 2.712 | 2.176 | 3,769 | 3,405 |
-| Zoom | 1.907 | 1.438 | 2.476 | 1.926 | 3,082 | 2,772 |
-| Move crosshair | 1.868 | 1.493 | 2.165 | 1.940 | 5,080 | 6,704 |
-| Rebuild the same view | 1.454 | 1.012 | 1.678 | 1.097 | 1,786 | 1,652 |
-| Force a redraw | 1.133 | 0.700 | 1.349 | 0.751 | 315 | 181 |
+Billions of instructions per process, including its setup. The simulated work
+is the same for each version.
 
-Replay paint and submit fell from 1.604 to 1.023 ms per frame. The time
-spent waiting for the GPU went from 1.013 to 0.905 ms. This wait measures
-queue completion from the CPU. It cannot isolate shader execution time.
-Verlet still draws lines with `draw_lines`. Testing RXUI's retained
-`Trace` API would be a separate experiment.
+| Workload | 0.2 | 0.3 GPU | 0.3 CPU |
+| --- | ---: | ---: | ---: |
+| Replay | 19.69 | 11.83 | 38.75 |
+| Zoom | 15.07 | 8.85 | 29.55 |
+| Move crosshair | 12.10 | 1.47 | 8.19 |
+| Rebuild the same view | 11.29 | 6.26 | 5.95 |
+| Force a redraw | 8.27 | 1.18 | 0.87 |
+| Live desktop | 6.87 | 1.09 | 1.06 |
+| Paused desktop | 4.06 | 0.66 | 0.13 |
+| Scroll the Browser | 5.46 | 0.84 | 0.38 |
+| Search the Browser | 4.78 | 1.03 | 0.49 |
+| First picture | 1.20 | 0.44 | 0.13 |
 
-**Hover is the main regression.** Moving the crosshair raised allocations
-by 32% and requested bytes from 1,092 to 1,135 KiB per frame. The part of
-preparation outside the view rose from 0.304 to 0.442 ms. Painting more
-than offset this cost. Profile the readout and text layout before changing
-how the chart draws. Allocation totals count requests across threads,
-including reallocations. They do not measure retained memory.
+The CPU renderer needs about twice the instructions of 0.2 for replay and zoom.
+Everywhere else it needs fewer. That is why Verlet does not force it.
 
-## Live desktop and resources
+## Frame time
 
-The second benchmark refreshes the 1280 × 820 desktop with two live
-simulated signals at a target cadence of 60 frames per second. It reads
-the rendered pixels back to the CPU each frame. After 30 warmup frames
-it measures 300 frames. The screen was locked, so we could not measure
-window presentation, input-to-display latency or idle window power.
+Median milliseconds per frame. Charts stop at submit. Desktop frames on the GPU
+include reading the picture back, and frames on the CPU leave out presenting it.
+Compare the two renderers with care there.
 
-| Median across three runs | Old | Git |
-| --- | ---: | ---: |
-| Chart suite CPU time, user and system | 4.09 s | 2.88 s |
-| Chart suite instructions retired | 73.3 billion | 62.8 billion |
-| Chart suite peak RSS | 129.5 MiB | 124.3 MiB |
-| Chart suite peak physical footprint | 408.2 MiB | 398.1 MiB |
-| Live desktop peak RSS | 118.9 MiB | 112.4 MiB |
-| Live desktop peak physical footprint | 379.0 MiB | 371.3 MiB |
-| GPU setup, system fonts and first desktop readback | 74.8 ms | 122.0 ms |
+| Workload | 0.2 | 0.3 GPU | 0.3 CPU |
+| --- | ---: | ---: | ---: |
+| Replay | 1.950 | 1.087 | 2.147 |
+| Zoom | 1.419 | 0.787 | 1.655 |
+| Move crosshair | 1.161 | 0.055 | 0.833 |
+| Rebuild the same view | 1.062 | 0.495 | 0.503 |
+| Force a redraw | 0.665 | 0.015 | 0.000 |
+| Live desktop | 1.269 | 0.292 | 0.085 |
+| Paused desktop | 0.799 | 0.263 | 0.000 |
+| Scroll the Browser | 1.022 | 0.246 | 0.030 |
+| Search the Browser | 0.866 | 0.264 | 0.027 |
+| First picture | 75.112 | 33.890 | 4.699 |
 
-The first readback ranged from 75 to 120 ms before and 86 to 128 ms
-after. Check startup on an unlocked desktop before treating that increase
-as a launch regression. Live frame medians ranged from 5.29 to 5.31 ms
-before and 2.39 to 5.31 ms after. The ranges overlap. The live test is
-too variable to predict a frame rate gain. Neither short run tests for leaks.
+## Allocations per frame
+
+| Workload | 0.2 | 0.3 GPU | 0.3 CPU |
+| --- | ---: | ---: | ---: |
+| Replay | 3,291 | 1,404 | 1,394 |
+| Zoom | 2,716 | 1,367 | 1,337 |
+| Move crosshair | 2,647 | 191 | 125 |
+| Rebuild the same view | 1,679 | 1,206 | 1,167 |
+| Force a redraw | 181 | 40 | 1 |
+| Live desktop | 5,575 | 333 | 263 |
+| Paused desktop | 197 | 71 | 2 |
+| Scroll the Browser | 4,789 | 215 | 134 |
+| Search the Browser | 3,148 | 963 | 881 |
+| First picture | 106,702 | 30,103 | 19,684 |
+
+## Memory
+
+Peak MiB per process.
+
+| Measurement | 0.2 | 0.3 GPU | 0.3 CPU |
+| --- | ---: | ---: | ---: |
+| Live desktop, resident | 104 | 40 | 29 |
+| Live desktop, physical footprint | 364 | 354 | 12 |
+| Chart replay, resident | 113 | 52 | 43 |
+| Chart replay, physical footprint | 385 | 379 | 32 |
+
+Most of the footprint with the GPU belongs to Metal. It hardly changed.
+
+Three runs of 18,000 live frames, or five simulated minutes, found no
+meaningful growth. Resident memory with the GPU settled near 105 MiB on 0.2 and
+41 MiB on 0.3. These runs shared the machine with other builds.
 
 ## Builds and downloads
 
-| Measurement | Old | Git |
+| Measurement | 0.2 | 0.3 |
 | --- | ---: | ---: |
-| Release rebuild of the three RXUI crates, verlet-ui and desktop | 30.06 s | 26.91 s |
-| RXUI crate alone in that build, Cargo timings | 4.85 s | 9.25 s |
-| Desktop binary rebuild with dependencies warm | 12.42 s | 12.05 s |
-| Unchanged desktop build | 0.43 s | 0.45 s |
-| Desktop executable, bytes | 45,851,888 | 46,930,992 |
-| WebAssembly after wasm-bindgen, bytes | 9,224,153 | 9,063,428 |
-| WebAssembly gzip level 6, bytes | 2,979,165 | 3,030,780 |
-| Generated JavaScript before license text, bytes | 102,933 | 106,389 |
+| Desktop executable, bytes | 51,086,944 | 47,142,912 |
+| WebAssembly after wasm-bindgen, bytes | 10,923,251 | 12,027,077 |
+| WebAssembly gzip level 6, bytes | 3,558,553 | 3,796,509 |
+| Rebuild verlet-ui and desktop | 14.29 s | 16.38 s |
+| Rebuild verlet-ui and web | 4.21 s | 4.92 s |
 
-These are single local timings with cached dependencies. The five-package
-rebuild used a release profile with 14 codegen units for those packages
-to force recompilation without clearing caches. The baseline overlapped
-a test build. Individual packages can compile in parallel. Treat the
-compile times as directional. The first upgrade build took 26.83 s for
-desktop and 20.69 s for web with a different mix of cache hits. Neither
-is a clean CI build. Sizes use the normal release profile, the desktop
-mock feature and wasm-bindgen 0.2.129. The gzip estimate excludes JS and
-HTTP headers.
+The rebuild times are single runs with warm dependencies.
+
+## Not measured
+
+The screen was locked, so no real window was measured. That leaves out
+presentation, input delay, idle power and the switch between renderers. Retina
+scale, Windows, Linux and frame times in a browser are not measured either.
 
 ## Repeat the measurements
 
-Use the same machine, build profiles and feature flags. Run each binary
-outside Cargo with no builds active. On macOS, prefix the executable with
-`/usr/bin/time -lp` to collect process metrics. The chart fixture also
-works with the published RXUI version. Comparing desktop versions requires
-the corresponding menu and focus code on each side.
+Put the two test executables of each version in `<root>/<version>/` as `chart`
+and `desk`. Run them with no builds active.
 
 ```sh
-cargo test --locked --release -p verlet-ui --test chart_frames --no-run
-cargo test --locked --release -p verlet-desktop --features mock --lib --no-run
-# Run the two executables Cargo prints with these arguments, respectively.
-# chart_frames --ignored --nocapture
-# live_desk_timings --ignored --nocapture
-cargo build --release --locked --timings -p verlet-desktop --features mock
-cargo build --release --locked --target wasm32-unknown-unknown -p verlet-web
+cargo test --release --locked -p verlet-ui -p verlet-desktop --features mock --lib --test chart_frames --no-run
+VERLET_RENDERER=gpu python3 tools/rxui_bench.py --root <root> --repeats 7 --output <root>/gpu 0.2 0.3
+VERLET_RENDERER=cpu python3 tools/rxui_bench.py --root <root> --repeats 7 --output <root>/cpu 0.3
+VERLET_RENDERER=gpu python3 tools/rxui_bench.py --root <root> --leak --output <root>/leak 0.2 0.3
 ```

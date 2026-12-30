@@ -258,6 +258,12 @@ fn recording(file: &str) -> (String, [Request; 1]) {
     (file.into(), [request])
 }
 
+/// The name that a client on this system sends for a file. Windows adds the drive.
+fn full(file: &str) -> String {
+    let path = std::path::absolute(file).unwrap();
+    path.into_os_string().into_string().unwrap()
+}
+
 /// Events of one watch until `count` samples or its end.
 async fn samples(watch: &mut verlet_client::Watch, count: usize) -> (Vec<u32>, Option<String>) {
     let mut seen = Vec::new();
@@ -317,7 +323,7 @@ fn a_page_reads_watches_and_records_a_board() {
         assert_eq!(again, done);
         {
             let saved = bench.saved.borrow();
-            assert_eq!((saved.len(), saved[0].0.as_str()), (1, "/run.mcap"));
+            assert_eq!((saved.len(), &saved[0].0), (1, &full("/run.mcap")));
             let file = Recording::from_reader(saved[0].1.as_slice()).unwrap();
             assert_eq!(file.seek(0).len() as u64, done.stats.samples);
             assert_eq!(file.streams()[0].failure, None);
@@ -328,7 +334,7 @@ fn a_page_reads_watches_and_records_a_board() {
         let left = session.start_recording_async(&file, requests, None);
         left.await.unwrap();
     });
-    assert_eq!(bench.saved.borrow()[1].0, "/left.mcap");
+    assert_eq!(bench.saved.borrow()[1].0, full("/left.mcap"));
 }
 
 #[test]
@@ -357,7 +363,7 @@ fn an_unplugged_board_ends_its_views_and_can_come_back() {
         let cut = session.recording_async(job.id).await.unwrap();
         assert!(matches!(cut.state, RecordingState::Failed(_)), "{cut:?}");
         assert!(cut.stats.samples >= 3);
-        assert_eq!(bench.saved.borrow()[0].0, "/cut.mcap");
+        assert_eq!(bench.saved.borrow()[0].0, full("/cut.mcap"));
 
         // The firmware starts again.
         *bench.board.borrow_mut() = Some(Board::new());

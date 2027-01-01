@@ -26,7 +26,7 @@ toml = "1"
 rustix = { version = "1", features = ["process"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Memory"], optional = true }
+windows-sys = { version = "0.101", features = ["Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Memory"], optional = true }
 
 # Browsers supply the random source for v4 IDs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

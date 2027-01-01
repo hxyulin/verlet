@@ -43,7 +43,7 @@ gimli = { version = "0.34", optional = true, default-features = false, features 
 addr2line = { version = "0.27", optional = true, default-features = false, features = ["std", "rustc-demangle", "cpp_demangle"] }
 rustc-demangle = { version = "0.1", optional = true }
 cpp_demangle = { version = "0.6", optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 shlex = { version = "2", optional = true }
 # No default features: port enumeration would need libudev on Linux.
 serialport = { version = "4.10", optional = true, default-features = false }

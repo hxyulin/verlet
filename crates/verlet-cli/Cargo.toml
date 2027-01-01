@@ -38,7 +38,7 @@ ctrlc.workspace = true
 clap.workspace = true
 anstyle-query = "1.1"
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 strsim = "0.11"
 tempfile.workspace = true
 verlet-core = { workspace = true, features = ["probe-rs-batch", "firmware-build", "serial", "console"] }
